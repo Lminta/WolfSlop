@@ -1,3 +1,4 @@
+using System.Numerics;
 using WolfSlop.Engine.World;
 
 namespace WolfSlop.Engine.Graphics;
@@ -48,5 +49,8 @@ public sealed record RenderMap(
     ulong Revision)
 {
     public SkyDefinition? Sky { get; init; }
+    public Vector3? FogColor { get; init; }
+    // Road center X and half-width at each integer Y, including the far edge.
+    public IReadOnlyList<Vector2> RoadMarkings { get; init; } = [];
     public IReadOnlyDictionary<string, System.Text.Json.JsonElement> Metadata { get; init; } = new Dictionary<string, System.Text.Json.JsonElement>();
 }

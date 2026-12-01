@@ -13,6 +13,7 @@ struct VertexOutput { float4 position:SV_Position; float2 uv:TEXCOORD0; float de
  nointerpolation uint textureLayer:TEXCOORD2; nointerpolation uint ownerCell:TEXCOORD3; nointerpolation uint kind:TEXCOORD4; };
 cbuffer CameraBuffer:register(b0,space3) { Camera camera; };
 cbuffer MapBuffer:register(b1,space3) { MapInfo mapInfo; };
+cbuffer SkyBuffer:register(b2,space3) { float4 skySettings; float4 sceneShading; };
 Texture2DArray<float4> spriteTextures:register(t0,space2);
 SamplerState spriteSampler:register(s0,space2);
 StructuredBuffer<RayHit> rayHits:register(t1,space2);
@@ -66,14 +67,13 @@ float4 fragmentMain(VertexOutput input) : SV_Target0 {
         // Tall silhouettes also dissolve into sky away from the hazy horizon.
         visibility = 1.0 - smoothstep(camera.look.z * 0.9, camera.look.z, worldDistance);
     }
-    float3 fogColor = float3(0.62, 0.67, 0.70);
     if ((input.kind & 4u) != 0u) {
         // Opaque doors seal the plane even when their chosen texture contains alpha.
-        float3 shaded = lerp(color.rgb / max(color.a, 0.0001), fogColor, fog);
+        float3 shaded = lerp(color.rgb / max(color.a, 0.0001), sceneShading.yzw, fog);
         return float4(shaded * visibility, visibility);
     }
     if (color.a == 0.0) {
         discard;
     }
-    return float4(lerp(color.rgb, fogColor * color.a, fog) * visibility, color.a * visibility);
+    return float4(lerp(color.rgb, sceneShading.yzw * color.a, fog) * visibility, color.a * visibility);
 }

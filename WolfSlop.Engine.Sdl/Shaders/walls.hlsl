@@ -1,6 +1,6 @@
 // Native SDL GPU shaders. Uniforms and resources follow SDL's register-space conventions.
 struct Camera { float2 position; float2 direction; float2 plane; float2 screenSize; float4 look; float4 columns; };
-struct MapInfo { uint width; uint height; uint spriteCount; uint padding; };
+struct MapInfo { uint width; uint height; uint spriteCount; uint roadMarkingCount; };
 struct RenderCell { uint materialIndex; uint floorLayer; uint ceilingLayer; uint flags; };
 struct RayHit { float distance; float wallU; uint hitCell; uint side; };
 struct WallMaterial { uint north; uint east; uint south; uint west; };
@@ -11,7 +11,7 @@ float2 choose(float2 a,float2 b,bool c) { return c?b:a; }
 float3 choose(float3 a,float3 b,bool c) { return c?b:a; }
 cbuffer CameraBuffer : register(b0,space3) { Camera camera; };
 cbuffer MapBuffer : register(b1,space3) { MapInfo mapInfo; };
-cbuffer SkyBuffer : register(b2,space3) { float4 skySettings; uint textureLayers; };
+cbuffer SkyBuffer : register(b2,space3) { float4 skySettings; float4 sceneShading; };
 Texture2DArray<float4> wallTextures : register(t0,space2);
 SamplerState wallSampler : register(s0,space2);
 Texture2DArray<float4> repeatedTextures : register(t1,space2);
@@ -21,8 +21,9 @@ SamplerState skySampler : register(s2,space2);
 StructuredBuffer<RayHit> rayHits : register(t3,space2);
 StructuredBuffer<RenderCell> worldMap : register(t4,space2);
 StructuredBuffer<WallMaterial> materials : register(t5,space2);
+StructuredBuffer<float2> roadMarkings : register(t6,space2);
 float4 sampleTexture(uint layer, float2 uv, float2 gradientX, float2 gradientY, bool repeat) {
-    if (layer == 0xffffffffu || layer >= textureLayers) {
+    if (layer == 0xffffffffu || layer >= uint(sceneShading.x)) {
         return float4(1.0, 0.0, 1.0, 1.0);
     }
     if (repeat) {
@@ -30,8 +31,6 @@ float4 sampleTexture(uint layer, float2 uv, float2 gradientX, float2 gradientY, 
     }
     return wallTextures.SampleGrad(wallSampler,float3(uv,layer),gradientX,gradientY);
 }
-
-static const float3 fogColor = float3(0.62, 0.67, 0.70);
 
 float fogAmount(float distance) {
     if (camera.look.z <= 0.0) { return 0.0; }
@@ -59,7 +58,33 @@ float3 skyColor(float2 position) {
     if (camera.look.z <= 0.0) { return color; }
     // Fade the panorama around the horizon so the distant ground has no seam.
     float haze = 1.0 - smoothstep(2.0 / camera.look.z, 8.0 / camera.look.z, abs(vertical) / horizontalLength);
-    return lerp(color, fogColor, haze);
+    return lerp(color, sceneShading.yzw, haze);
+}
+
+float roadStroke(float distance, float slope, float halfWidth, float2 gradientX, float2 gradientY) {
+    float normalScale = sqrt(1.0 + slope * slope);
+    float footprint = abs(gradientX.x - slope * gradientX.y) + abs(gradientY.x - slope * gradientY.y);
+    float aa = max(0.002, 0.5 * footprint);
+    float width = halfWidth * normalScale;
+    return (1.0 - smoothstep(width - aa, width + aa, abs(distance))) * min(1.0, width / aa);
+}
+
+float3 lanePaint(float3 surface, float2 position, uint row, float2 gradientX, float2 gradientY) {
+    float2 start = roadMarkings[row];
+    float2 slope = roadMarkings[row + 1] - start;
+    float2 road = start + slope * frac(position.y);
+    float offset = position.x - road.x;
+    float side = offset < 0.0 ? -1.0 : 1.0;
+    float edge = side * (road.y - 0.55);
+    float divider = side * road.y / 3.0;
+    float edgeCoverage = roadStroke(offset - edge, slope.x + side * slope.y, 0.032, gradientX, gradientY);
+    float dividerCoverage = roadStroke(offset - divider, slope.x + side * slope.y / 3.0, 0.047, gradientX, gradientY);
+    // Each window shifts by whole sections, preserving the four-tile dash period.
+    float dashDistance = abs(frac(position.y * 0.25 + 0.5) - 0.5) * 4.0;
+    float dashAa = max(0.01, 0.5 * (abs(gradientX.y) + abs(gradientY.y)));
+    float dash = 1.0 - smoothstep(0.92 - dashAa, 0.92 + dashAa, dashDistance);
+    float3 withEdges = lerp(surface, float3(0.66, 0.46, 0.23), edgeCoverage * 0.84);
+    return lerp(withEdges, float3(0.82, 0.79, 0.69), dividerCoverage * dash * 0.90);
 }
 
 float4 floorCeilingColor(float2 position) {
@@ -67,7 +92,7 @@ float4 floorCeilingColor(float2 position) {
     float horizon = camera.screenSize.y * 0.5 + tan(camera.look.x) * focalLength;
     float horizonOffset = position.y - horizon;
     if (abs(horizonOffset) < 0.0001) {
-        if (camera.look.z > 0.0) { return float4(fogColor, 1.0); }
+        if (camera.look.z > 0.0) { return float4(sceneShading.yzw, 1.0); }
         return float4(skyColor(position), 1.0);
     }
     float cameraHeight = 0.5 + camera.look.y;
@@ -77,7 +102,7 @@ float4 floorCeilingColor(float2 position) {
     float2 rayDir = camera.direction + camera.plane * cameraX;
     float worldDistance = distance * length(rayDir);
     if (camera.look.z > 0.0 && worldDistance >= camera.look.z) {
-        return float4(fogColor, 1.0);
+        return float4(sceneShading.yzw, 1.0);
     }
     float2 worldPosition = camera.position + rayDir * distance;
     // Surface textures belong to the projected cell, not the camera's current tile.
@@ -96,12 +121,15 @@ float4 floorCeilingColor(float2 position) {
     float2 gradientX = camera.plane * (2.0 * distance / camera.screenSize.x);
     float2 gradientY = -rayDir * (distance / horizonOffset);
     float4 surface = sampleTexture(layer, frac(worldPosition), gradientX, gradientY, true);
+    if (horizonOffset > 0.0 && tile.y + 1 < mapInfo.roadMarkingCount && (cell.flags & 2u) == 0u) {
+        surface.rgb = lanePaint(surface.rgb, worldPosition, tile.y, gradientX, gradientY);
+    }
     if (horizonOffset < 0.0 && surface.a < 1.0) {
         // Tile textures are uploaded with premultiplied alpha.
         float3 color = surface.rgb + skyColor(position) * (1.0 - surface.a);
-        return float4(lerp(color, fogColor, fogAmount(worldDistance)), 1.0);
+        return float4(lerp(color, sceneShading.yzw, fogAmount(worldDistance)), 1.0);
     }
-    return float4(lerp(surface.rgb, fogColor, fogAmount(worldDistance)), 1.0);
+    return float4(lerp(surface.rgb, sceneShading.yzw, fogAmount(worldDistance)), 1.0);
 }
 float4 main(float4 pixel : SV_Position) : SV_Target0 {
     // Packed target pixels correspond to full-resolution pixel-center rays.
@@ -180,5 +208,5 @@ float4 main(float4 pixel : SV_Position) : SV_Target0 {
     if (!isDoor && hit.side == 1u && any(color != float3(1.0, 0.0, 1.0))) {
         color *= 0.5;
     }
-    return float4(lerp(color, fogColor, fogAmount(hit.distance * length(rayDir))), 1.0);
+    return float4(lerp(color, sceneShading.yzw, fogAmount(hit.distance * length(rayDir))), 1.0);
 }

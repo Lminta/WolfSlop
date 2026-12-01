@@ -20,7 +20,7 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
     private readonly List<SKBitmap> _overlays = [];
     private SKBitmap? _composite;
     private nint _compute, _walls, _sprites, _uiPipeline;
-    private nint _cells, _materials, _spriteBuffer, _rays, _textures, _sky, _world, _uiTexture;
+    private nint _cells, _materials, _roadMarkings, _spriteBuffer, _rays, _textures, _sky, _world, _uiTexture;
     private nint _clamp, _repeat, _skySampler;
     private uint _layers;
     private int _spriteCapacity;
@@ -38,9 +38,9 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
         nint Shader(string file, string entry, SDL.GPUShaderStage stage, uint samplers, uint buffers, uint uniforms)
         { var shader = gpu.Shader(file, entry, stage, samplers, buffers, uniforms); _shaders.Add(shader); return shader; }
         var fullscreen = Shader("fullscreen", "main", SDL.GPUShaderStage.Vertex, 0, 0, 0);
-        _walls = gpu.Pipeline(fullscreen, Shader("walls", "main", SDL.GPUShaderStage.Fragment, 3, 3, 3), SDL.GPUTextureFormat.R8G8B8A8Unorm);
+        _walls = gpu.Pipeline(fullscreen, Shader("walls", "main", SDL.GPUShaderStage.Fragment, 3, 4, 3), SDL.GPUTextureFormat.R8G8B8A8Unorm);
         _sprites = gpu.Pipeline(Shader("sprites-vertex", "vertexMain", SDL.GPUShaderStage.Vertex, 0, 1, 1),
-            Shader("sprites-fragment", "fragmentMain", SDL.GPUShaderStage.Fragment, 1, 2, 2), SDL.GPUTextureFormat.R8G8B8A8Unorm, true);
+            Shader("sprites-fragment", "fragmentMain", SDL.GPUShaderStage.Fragment, 1, 2, 3), SDL.GPUTextureFormat.R8G8B8A8Unorm, true);
         _uiPipeline = gpu.Pipeline(fullscreen, Shader("ui", "main", SDL.GPUShaderStage.Fragment, 1, 0, 1), SDL.GetGPUSwapchainTextureFormat(gpu.Handle, gpu.Window), true);
         _pipelines.AddRange([_walls, _sprites, _uiPipeline]);
         UpdateFiltering();
@@ -133,6 +133,7 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
             }
             _cells = _gpu.Buffer((uint)map.Cells.Count * 16, SDL.GPUBufferUsageFlags.ComputeStorageRead | SDL.GPUBufferUsageFlags.GraphicsStorageRead);
             _materials = _gpu.Buffer((uint)map.Materials.Count * 16, SDL.GPUBufferUsageFlags.GraphicsStorageRead);
+            _roadMarkings = _gpu.Buffer(checked(((uint)map.Height + 1) * 8), SDL.GPUBufferUsageFlags.GraphicsStorageRead);
             _gpu.Upload(command, _materials, MemoryMarshal.AsBytes(map.Materials.ToArray().AsSpan()));
             UploadMap(command, map);
             GpuDevice.Check(SDL.SubmitGPUCommandBuffer(command)); command = 0;
@@ -157,6 +158,12 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
     private void UploadMap(nint command, RenderMap map)
     {
         if (ReferenceEquals(_uploadedMap, map)) return;
+        if (map.RoadMarkings.Count > 0)
+        {
+            if (map.RoadMarkings.Count != map.Height + 1)
+                throw new InvalidDataException("Road markings need a sample at every row edge.");
+            _gpu.Upload(command, _roadMarkings, MemoryMarshal.AsBytes(map.RoadMarkings.ToArray().AsSpan()));
+        }
         _gpu.Upload(command, _cells, MemoryMarshal.AsBytes(map.Cells.ToArray().AsSpan()));
         _uploadedMap = map;
     }
@@ -206,7 +213,7 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
             var camera = new float[] { frame.Position.X, frame.Position.Y, frame.Direction.X, frame.Direction.Y,
                 frame.Plane.X, frame.Plane.Y, _width, _height, frame.Pitch, frame.Elevation,
                 _settings.RenderDistance, _settings.FogStartDistance, step, _phase % step, 0, 0 };
-            var mapInfo = new uint[] { (uint)frame.Map.Width, (uint)frame.Map.Height, (uint)visible.Length, 0 };
+            var mapInfo = new uint[] { (uint)frame.Map.Width, (uint)frame.Map.Height, (uint)visible.Length, (uint)frame.Map.RoadMarkings.Count };
             var cameraBytes = MemoryMarshal.AsBytes(camera.AsSpan()); var mapBytes = MemoryMarshal.AsBytes(mapInfo.AsSpan());
             SDL.PushGPUComputeUniformData(command, 0, cameraBytes, (uint)cameraBytes.Length);
             SDL.PushGPUComputeUniformData(command, 1, mapBytes, (uint)mapBytes.Length);
@@ -218,15 +225,17 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
             SDL.EndGPUComputePass(compute);
             SDL.PushGPUFragmentUniformData(command, 0, cameraBytes, (uint)cameraBytes.Length);
             SDL.PushGPUFragmentUniformData(command, 1, mapBytes, (uint)mapBytes.Length);
+            var fog = frame.Map.FogColor ?? new(.62f, .67f, .70f);
             var sky = new uint[] { BitConverter.SingleToUInt32Bits((frame.Map.Sky?.RotationDegrees ?? 0) / 360),
-                BitConverter.SingleToUInt32Bits(frame.Map.Sky == null ? 0 : 1), 0, 0, _layers, 0, 0, 0 };
+                BitConverter.SingleToUInt32Bits(frame.Map.Sky == null ? 0 : 1), 0, 0, BitConverter.SingleToUInt32Bits(_layers),
+                BitConverter.SingleToUInt32Bits(fog.X), BitConverter.SingleToUInt32Bits(fog.Y), BitConverter.SingleToUInt32Bits(fog.Z) };
             SDL.PushGPUFragmentUniformData(command, 2, MemoryMarshal.AsBytes(sky.AsSpan()), 32);
             SDL.PushGPUVertexUniformData(command, 0, cameraBytes, (uint)cameraBytes.Length);
             var pass = SDL.BeginGPURenderPass(command, [new SDL.GPUColorTargetInfo { Texture = _world,
                 LoadOp = _fresh ? SDL.GPULoadOp.Clear : SDL.GPULoadOp.Load, StoreOp = SDL.GPUStoreOp.Store }], 1, 0);
             SDL.BindGPUGraphicsPipeline(pass, _walls);
             SDL.BindGPUFragmentSamplers(pass, 0, new[] { Binding(_textures, _clamp), Binding(_textures, _repeat), Binding(_sky, _skySampler) }, 3);
-            SDL.BindGPUFragmentStorageBuffers(pass, 0, new[] { _rays, _cells, _materials }, 3);
+            SDL.BindGPUFragmentStorageBuffers(pass, 0, new[] { _rays, _cells, _materials, _roadMarkings }, 4);
             SDL.DrawGPUPrimitives(pass, 3, 1, 0, 0);
             SDL.BindGPUGraphicsPipeline(pass, _sprites);
             SDL.BindGPUVertexStorageBuffers(pass, 0, new[] { _spriteBuffer }, 1);
@@ -304,7 +313,7 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
     public void ReleaseScene()
     {
         SDL.WaitForGPUIdle(_gpu.Handle);
-        ReleaseBuffer(ref _cells); ReleaseBuffer(ref _materials); ReleaseBuffer(ref _spriteBuffer);
+        ReleaseBuffer(ref _cells); ReleaseBuffer(ref _materials); ReleaseBuffer(ref _roadMarkings); ReleaseBuffer(ref _spriteBuffer);
         ReleaseTexture(ref _textures); ReleaseTexture(ref _sky); _uploadedMap = null; _spriteCapacity = 0; _fresh = true;
         foreach (var overlay in _overlays) overlay.Dispose(); _overlays.Clear();
     }
