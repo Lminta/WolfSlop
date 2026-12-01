@@ -175,6 +175,8 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
             GpuDevice.Check(SDL.WaitAndAcquireGPUSwapchainTexture(command, _gpu.Window, out var swapchain, out var width, out var height));
             if (swapchain == 0) { SDL.CancelGPUCommandBuffer(command); command = 0; return false; }
             var frame = _frame;
+            // Retained ray columns contain cell indices from the previous map.
+            _fresh |= !ReferenceEquals(_uploadedMap, frame.Map);
             UploadMap(command, frame.Map);
             var visible = frame.Map.Sprites.Concat(frame.DynamicSprites).Where(sprite =>
             {
