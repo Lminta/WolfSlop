@@ -10,9 +10,108 @@ public sealed record MapDefinition
     public required int[][] WorldMap { get; init; }
     public ActorStartDefinition? Spawn { get; init; }
     public SkyDefinition? Sky { get; init; }
+    public SceneLightingDefinition? Lighting { get; init; }
+    public LightDefinition[]? Lights { get; init; }
     [System.Text.Json.Serialization.JsonExtensionData]
     public Dictionary<string, System.Text.Json.JsonElement> Metadata { get; init; } = [];
     public MusicDefinition? Music { get; init; }
+}
+
+public sealed record ColorRgbDefinition(float R = 1, float G = 1, float B = 1)
+{
+    public Vector3 ToVector3() => new(R, G, B);
+}
+
+public sealed record Vector3Definition(float X = 0, float Y = 0, float Z = 0)
+{
+    public Vector3 ToVector3() => new(X, Y, Z);
+}
+
+public sealed record AmbientLightDefinition
+{
+    public ColorRgbDefinition? Color { get; init; }
+    public float Intensity { get; init; } = 1;
+    public ColorRgbDefinition? IndoorColor { get; init; }
+    public float? IndoorIntensity { get; init; }
+
+    public Graphics.AmbientLight ToAmbientLight() => new(
+        Color?.ToVector3() ?? Vector3.One,
+        Intensity,
+        IndoorColor?.ToVector3(),
+        IndoorIntensity);
+}
+
+public sealed record DirectionalLightDefinition
+{
+    public required Vector3Definition Direction { get; init; }
+    public ColorRgbDefinition? Color { get; init; }
+    public float Intensity { get; init; } = 1;
+    public bool CastShadows { get; init; } = true;
+    public bool SkyVisibleOnly { get; init; } = true;
+
+    public Graphics.DirectionalLight ToDirectionalLight() => new(
+        Direction.ToVector3(),
+        Color?.ToVector3() ?? Vector3.One,
+        Intensity,
+        CastShadows,
+        SkyVisibleOnly);
+}
+
+public sealed record SceneLightingDefinition
+{
+    public AmbientLightDefinition? Ambient { get; init; }
+    public DirectionalLightDefinition? Directional { get; init; }
+    public bool LegacySideShading { get; init; }
+    public float SpecularIntensity { get; init; } = 0.28f;
+    public float SpecularPower { get; init; } = 32f;
+    public ColorRgbDefinition? SkyTint { get; init; }
+    public float SkyBrightness { get; init; } = 1f;
+
+    public Graphics.SceneLighting ToSceneLighting() => new(
+        Ambient?.ToAmbientLight() ?? new Graphics.AmbientLight(Vector3.One, 1f),
+        Directional?.ToDirectionalLight())
+    {
+        LegacySideShading = LegacySideShading,
+        SpecularIntensity = SpecularIntensity,
+        SpecularPower = SpecularPower,
+        SkyTint = SkyTint?.ToVector3() ?? Vector3.One,
+        SkyBrightness = SkyBrightness
+    };
+}
+
+public sealed record LightDefinition
+{
+    public string Kind { get; init; } = "point";
+    public required Vector3Definition Position { get; init; }
+    public ColorRgbDefinition? Color { get; init; }
+    public float Intensity { get; init; } = 1;
+    public float Range { get; init; } = 8;
+    public float FalloffRadius { get; init; } = 1;
+    public Vector3Definition? Direction { get; init; }
+    public float InnerConeDegrees { get; init; } = 20;
+    public float OuterConeDegrees { get; init; } = 40;
+    public Vector3Definition? Right { get; init; }
+    public float Width { get; init; } = 1;
+    public float Height { get; init; } = 1;
+    public bool CastShadows { get; init; }
+    public bool TwoSided { get; init; }
+
+    public Graphics.Light ToLight()
+    {
+        var color = Color?.ToVector3() ?? Vector3.One;
+        var pos = Position.ToVector3();
+        var light = Kind.Trim().ToLowerInvariant() switch
+        {
+            "point" => Graphics.Light.Point(pos, color, Intensity, Range, CastShadows, FalloffRadius),
+            "spot" => Graphics.Light.Spot(pos, Direction?.ToVector3() ?? new(0, 0, -1), color, Intensity, Range,
+                InnerConeDegrees, OuterConeDegrees, CastShadows, FalloffRadius),
+            "area" => Graphics.Light.Area(pos, Direction?.ToVector3() ?? new(0, 0, -1), new(Width, Height), color,
+                Intensity, Range, Right?.ToVector3(), TwoSided, CastShadows, FalloffRadius),
+            _ => throw new InvalidDataException($"Unsupported light kind '{Kind}'.")
+        };
+        light.Validate();
+        return light;
+    }
 }
 
 public sealed record MusicDefinition

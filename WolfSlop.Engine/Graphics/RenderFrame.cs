@@ -9,6 +9,8 @@ public readonly record struct RenderFrame(
     float Pitch = 0, float Elevation = 0)
 {
     public IReadOnlyList<Sprite> DynamicSprites { get; init; } = [];
+    public IReadOnlyList<Light> DynamicLights { get; init; } = [];
+    public SceneLighting? Lighting { get; init; }
     public IReadOnlyList<ScreenOverlay> Overlays { get; init; } = [];
     public bool ShowMinimap { get; init; } = true;
     public bool CullSpritesOutsideView { get; init; }

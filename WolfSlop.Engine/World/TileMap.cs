@@ -13,12 +13,14 @@ public sealed class TileMap : IMap
     public int[][] WorldMap => Copy(_definition.WorldMap);
     public IReadOnlyDictionary<int, MapObjectDefinition> Objects { get; }
     public RenderMap RendererMap { get; private set; }
+    public TextureCatalog FullTextures => _compiler.FullTextures;
     public NavigationMap NavigationMap { get; } = new();
     public ulong Revision => RendererMap.Revision;
     public ActorStartDefinition Spawn => _definition.Spawn ?? throw new InvalidOperationException("Map has no actor spawn.");
     public bool HasSpawn => _definition.Spawn != null;
     public MusicDefinition? Music => _definition.Music;
     public IReadOnlyList<AmbientEmitter> AmbientEmitters { get; private set; } = [];
+    public uint GetMaterialIndex(int objectId) => _compiler.GetMaterialIndex(objectId);
 
     public string GetImpactMaterial(int x, int y) => x >= 0 && x < _definition.WorldMap.Length &&
         y >= 0 && y < _definition.WorldMap[x].Length && Objects.TryGetValue(_definition.WorldMap[x][y], out var obj)

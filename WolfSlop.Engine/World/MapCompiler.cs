@@ -5,8 +5,8 @@ namespace WolfSlop.Engine.World;
 
 public sealed class MapCompiler
 {
-    private sealed record SpriteTemplate(Vector3 Offset, Vector2 Scale, uint Layer, SpriteAtlas? Atlas, float RotationDegrees, SpriteKind Kind = SpriteKind.Billboard, bool FacingCamera = true, SpriteAnimation? Animation = null, string? InteractionTarget = null, string? Tag = null, SpriteFootprint? Footprint = null);
-    private sealed record CompiledObject(RenderCell Cell, bool Walkable, bool Jumpable, bool Crouchable, string Surface, SpriteTemplate[] Sprites);
+    private sealed record SpriteTemplate(Vector3 Offset, Vector2 Scale, uint Layer, SpriteAtlas? Atlas, float RotationDegrees, SpriteKind Kind = SpriteKind.Billboard, bool FacingCamera = true, SpriteAnimation? Animation = null, string? InteractionTarget = null, string? Tag = null, SpriteFootprint? Footprint = null, float Emissive = 0);
+    private sealed record CompiledObject(RenderCell Cell, UpperCell Upper, bool Walkable, bool Jumpable, bool Crouchable, string Surface, SpriteTemplate[] Sprites);
 
     private readonly Dictionary<int, CompiledObject> _objects = [];
     private readonly WallMaterial[] _materials;
@@ -106,10 +106,29 @@ public sealed class MapCompiler
             var flags = definition.RaycastTransparent ? RenderCellFlags.None : RenderCellFlags.StopsRay;
             PassageDefinition? passage = null;
             SpriteTemplate[] sprites = [];
+            UpperCell CompileUpper(int objectId, UpperStructureDefinition? upperDef, uint fallbackMaterial)
+            {
+                if (upperDef == null) return default;
+                if (!float.IsFinite(upperDef.BottomZ) || upperDef.BottomZ < 1f ||
+                    !float.IsFinite(upperDef.TopZ) || upperDef.TopZ <= upperDef.BottomZ ||
+                    !float.IsFinite(upperDef.VerticalTileScale))
+                    throw new InvalidDataException($"Object {objectId} upper structure needs finite bounds with 1 <= bottomZ < topZ.");
+                uint upperMaterial = fallbackMaterial;
+                if (upperDef.Textures != null)
+                {
+                    upperMaterial = (uint)materials.Count;
+                    materials.Add(new WallMaterial(Resolve(upperDef.Textures.North), Resolve(upperDef.Textures.East),
+                        Resolve(upperDef.Textures.South), Resolve(upperDef.Textures.West)));
+                }
+                return new UpperCell(upperDef.BottomZ, upperDef.TopZ, upperMaterial, upperDef.VerticalTileScale);
+            }
+
+            UpperCell upper = default;
             switch (definition)
             {
                 case PassageDefinition value:
                     passage = value;
+                    upper = CompileUpper(id, value.Upper, 0);
                     break;
                 case WallDefinition wall:
                     passage = Passage(id, wall.PassageId);
@@ -117,6 +136,7 @@ public sealed class MapCompiler
                     material = (uint)materials.Count;
                     materials.Add(new WallMaterial(Resolve(wall.Textures?.North), Resolve(wall.Textures?.East),
                         Resolve(wall.Textures?.South), Resolve(wall.Textures?.West)));
+                    upper = CompileUpper(id, wall.Upper ?? passage.Upper, material);
                     break;
                 case DoorDefinition door:
                     if (!float.IsFinite(door.AutoCloseSeconds))
@@ -132,10 +152,14 @@ public sealed class MapCompiler
                     var kind = (door.Axis == "x" ? SpriteKind.DoorNormalX : SpriteKind.DoorNormalY) |
                         (door.RaycastTransparent ? 0 : SpriteKind.Opaque);
                     sprites = [new(Vector3.Zero, Vector2.One, doorLayer, null, 0, kind)];
+                    upper = CompileUpper(id, passage.Upper, 0);
                     break;
                 case SpriteDefinition sprite:
+                    if (!float.IsFinite(sprite.Emissive) || sprite.Emissive < 0 || sprite.Emissive > 1)
+                        throw new InvalidDataException($"Sprite {id} emissive must be between 0 and 1.");
                     passage = Passage(id, sprite.PassageId);
-                    sprites = [new(Vector3.Zero, Vector2.One, sprite.TextureLayer, sprite.Atlas, sprite.RotationDegrees, Geometry(sprite), sprite.FacingCamera, sprite.Animation, sprite.InteractionTarget, sprite.Tag, sprite.Footprint)];
+                    sprites = [new(Vector3.Zero, Vector2.One, sprite.TextureLayer, sprite.Atlas, sprite.RotationDegrees, Geometry(sprite), sprite.FacingCamera, sprite.Animation, sprite.InteractionTarget, sprite.Tag, sprite.Footprint, sprite.Emissive)];
+                    upper = CompileUpper(id, passage.Upper, 0);
                     break;
                 case SpriteGroupDefinition group:
                     passage = Passage(id, group.PassageId);
@@ -150,8 +174,9 @@ public sealed class MapCompiler
                         if (!objects.TryGetValue(member.SpriteId, out var child) || child is not SpriteDefinition sprite)
                             throw new InvalidDataException($"Sprite group {id} references unknown/non-sprite ID {member.SpriteId}.");
                         return new SpriteTemplate(new Vector3(member.Offset.X, member.Offset.Y, member.Offset.Z),
-                            new Vector2(member.Scale.X, member.Scale.Y), sprite.TextureLayer, sprite.Atlas, sprite.RotationDegrees, Geometry(sprite), sprite.FacingCamera, sprite.Animation, sprite.InteractionTarget, sprite.Tag, sprite.Footprint);
+                            new Vector2(member.Scale.X, member.Scale.Y), sprite.TextureLayer, sprite.Atlas, sprite.RotationDegrees, Geometry(sprite), sprite.FacingCamera, sprite.Animation, sprite.InteractionTarget, sprite.Tag, sprite.Footprint, sprite.Emissive);
                     }).ToArray();
+                    upper = CompileUpper(id, passage.Upper, 0);
                     break;
                 default:
                     throw new InvalidDataException($"Unsupported object type for ID {id}.");
@@ -163,14 +188,26 @@ public sealed class MapCompiler
                 floor = Resolve(passage.FloorTexture);
                 if (passage.CeilingMode is not ("texture" or "sky"))
                     throw new InvalidDataException($"Passage {passage.Id} ceilingMode must be texture or sky.");
-                if (passage.CeilingMode == "sky") flags |= RenderCellFlags.SkyCeiling;
+                if (passage.CeilingMode == "sky")
+                {
+                    flags |= RenderCellFlags.SkyCeiling;
+                    if (!string.IsNullOrWhiteSpace(passage.CeilingTexture))
+                        ceiling = Resolve(passage.CeilingTexture);
+                }
                 else ceiling = Resolve(passage.CeilingTexture);
             }
-            _objects.Add(id, new CompiledObject(new RenderCell(material, floor, ceiling, flags), !definition.Collides, definition.Jumpable, definition.Crouchable, passage?.Surface ?? "mud", sprites));
+            _objects.Add(id, new CompiledObject(new RenderCell(material, floor, ceiling, flags), upper, !definition.Collides, definition.Jumpable, definition.Crouchable, passage?.Surface ?? "mud", sprites));
         }
         _materials = materials.ToArray();
         _textures = new TextureCatalog(layers, frames);
     }
+
+    public TextureCatalog FullTextures => _textures;
+
+    public uint GetMaterialIndex(int objectId) =>
+        _objects.TryGetValue(objectId, out var obj)
+            ? obj.Cell.MaterialIndex
+            : throw new InvalidDataException($"Unknown object ID {objectId}.");
 
     public (RenderMap Renderer, bool[][] Walkable, bool[][] Jumpable, bool[][] Crouchable, string[][] Surfaces) Compile(MapDefinition definition, ulong revision)
     {
@@ -184,6 +221,8 @@ public sealed class MapCompiler
         if (width > _maxWidth || height > _maxHeight)
             throw new InvalidDataException($"Map dimensions exceed {_maxWidth}x{_maxHeight}.");
         var cells = new RenderCell[checked(width * height)];
+        var upperCells = new UpperCell[cells.Length];
+        var hasUpper = false;
         var walkable = new bool[width][];
         var jumpable = new bool[width][];
         var crouchable = new bool[width][];
@@ -206,6 +245,8 @@ public sealed class MapCompiler
                     throw new InvalidDataException("Map boundaries must block movement, jumping, crouching, and rays.");
                 int index = y * width + x;
                 cells[index] = obj.Cell;
+                upperCells[index] = obj.Upper;
+                hasUpper |= obj.Upper.IsActive;
                 walkable[x][y] = obj.Walkable;
                 jumpable[x][y] = obj.Jumpable;
                 crouchable[x][y] = obj.Crouchable;
@@ -217,7 +258,7 @@ public sealed class MapCompiler
                         position.X < 0 || position.Y < 0 || position.X >= width || position.Y >= height)
                         throw new InvalidDataException($"Sprite from ({x}, {y}) is outside the map.");
                     sprites.Add(new Sprite(position, sprite.Layer, (uint)index + 1)
-                    { Scale = sprite.Scale, Footprint = sprite.Footprint, Elevation = sprite.Offset.Z, Atlas = sprite.Atlas, Animation = sprite.Animation, InteractionTarget = sprite.InteractionTarget, Tag = sprite.Tag, RotationDegrees = sprite.RotationDegrees, Kind = sprite.Kind, FacingCamera = sprite.FacingCamera });
+                    { Scale = sprite.Scale, Footprint = sprite.Footprint, Elevation = sprite.Offset.Z, Atlas = sprite.Atlas, Animation = sprite.Animation, InteractionTarget = sprite.InteractionTarget, Tag = sprite.Tag, RotationDegrees = sprite.RotationDegrees, Kind = sprite.Kind, FacingCamera = sprite.FacingCamera, Emissive = sprite.Emissive });
                 }
             }
         }
@@ -226,11 +267,24 @@ public sealed class MapCompiler
             start.X < 0 || start.Y < 0 || start.X >= width || start.Y >= height || !walkable[(int)start.X][(int)start.Y]))
             throw new InvalidDataException("Actor spawn must be in a walkable map cell.");
         start?.Validate();
+        SceneLighting? lighting = null;
+        if (definition.Lighting is { } lightingDef)
+        {
+            lighting = lightingDef.ToSceneLighting();
+            lighting.Value.Validate();
+        }
+        var lights = definition.Lights == null
+            ? (IReadOnlyList<Light>)[]
+            : Array.AsReadOnly(definition.Lights.Select(light => light.ToLight()).ToArray());
 
         var usedLayers = cells.SelectMany(cell => new[] { cell.FloorTextureLayer, cell.CeilingTextureLayer }
             .Concat(cell.Flags.HasFlag(RenderCellFlags.Wall)
                 ? new[] { _materials[cell.MaterialIndex].North, _materials[cell.MaterialIndex].East,
                     _materials[cell.MaterialIndex].South, _materials[cell.MaterialIndex].West } : []))
+            .Concat(hasUpper
+                ? upperCells.Where(u => u.IsActive).SelectMany(u => new[] { _materials[u.MaterialIndex].North,
+                    _materials[u.MaterialIndex].East, _materials[u.MaterialIndex].South, _materials[u.MaterialIndex].West })
+                : [])
             .Concat(sprites.SelectMany(sprite => Enumerable.Range(0, sprite.Atlas?.Frames.Length ?? 1).Select(i => sprite.TextureLayer + (uint)i))).ToHashSet();
         var layers = _textures.Layers.Where(pair => usedLayers.Contains(pair.Key)).ToDictionary();
         if (_sceneTextures == null || !_sceneTextures.Layers.OrderBy(pair => pair.Key).SequenceEqual(layers.OrderBy(pair => pair.Key)))
@@ -238,6 +292,13 @@ public sealed class MapCompiler
         if (definition.Sky == null && cells.Any(cell => cell.Flags.HasFlag(RenderCellFlags.SkyCeiling)))
             throw new InvalidDataException("A sky ceiling requires a sky configuration on the map.");
         return (new RenderMap(width, height, Array.AsReadOnly(cells), Array.AsReadOnly(_materials),
-            sprites.AsReadOnly(), _sceneTextures, revision) { Sky = definition.Sky, Metadata = new System.Collections.ObjectModel.ReadOnlyDictionary<string, System.Text.Json.JsonElement>(new Dictionary<string, System.Text.Json.JsonElement>(definition.Metadata)) }, walkable, jumpable, crouchable, surfaces);
+            sprites.AsReadOnly(), _sceneTextures, revision)
+        {
+            Sky = definition.Sky,
+            Lighting = lighting,
+            Lights = lights,
+            UpperCells = hasUpper ? Array.AsReadOnly(upperCells) : [],
+            Metadata = new System.Collections.ObjectModel.ReadOnlyDictionary<string, System.Text.Json.JsonElement>(new Dictionary<string, System.Text.Json.JsonElement>(definition.Metadata))
+        }, walkable, jumpable, crouchable, surfaces);
     }
 }

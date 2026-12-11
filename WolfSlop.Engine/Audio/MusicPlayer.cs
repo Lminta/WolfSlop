@@ -9,9 +9,10 @@ public sealed class MusicPlayer : IDisposable
     private sealed record Track(int Index, IAudioStream Stream);
     private readonly record struct Fade(double Start, double Duration);
     private readonly IAudioBackend _backend;
-    private readonly string[] _tracks;
+    private readonly string[] _allTracks;
+    private string[] _tracks;
     private readonly double _crossfadeSeconds;
-    private readonly float _volume;
+    private float _volume;
     private readonly HashSet<int> _failed = [];
     private Track? _current, _next;
     private Fade? _fade;
@@ -26,7 +27,8 @@ public sealed class MusicPlayer : IDisposable
         _backend = backend;
         _crossfadeSeconds = music.CrossfadeSeconds ?? sound.MusicCrossfadeSeconds;
         _volume = sound.GetMusicVolume(music);
-        _tracks = _volume > 0 ? (string[])music.Tracks.Clone() : [];
+        _allTracks = (string[])music.Tracks.Clone();
+        _tracks = _volume > 0 ? _allTracks : [];
         backend.SetVolume(0);
         try
         {
@@ -52,19 +54,46 @@ public sealed class MusicPlayer : IDisposable
 
     private Track? Open(int index) => index < 0 ? null : new(index, _backend.OpenStream(_tracks[index]));
 
+    public void SetVolume(float volume)
+    {
+        if (_disposed) return;
+        if (!float.IsFinite(volume) || volume < 0 || volume > 1)
+            throw new ArgumentOutOfRangeException(nameof(volume));
+        if (_volume == volume) return;
+        _volume = volume;
+        if (_volume == 0)
+        {
+            _backend.SetVolume(0);
+            _current?.Stream.Pause();
+            _next?.Stream.Pause();
+            return;
+        }
+        if (_tracks.Length == 0 && _allTracks.Length > 0)
+        {
+            _tracks = _allTracks;
+            _current = Open(NextIndex(-1));
+            _next = _current == null ? null : Open(NextIndex(_current.Index));
+        }
+        if (_playing)
+        {
+            _backend.SetVolume(_volume * _volumeScale);
+            _backend.Resume();
+        }
+    }
+
     public void SetPlaying(bool playing, float volumeScale = 1)
     {
         if (_disposed) return;
-        if (_volume == 0) playing = false;
         if (!float.IsFinite(volumeScale) || volumeScale < 0 || volumeScale > 1)
             throw new ArgumentOutOfRangeException(nameof(volumeScale));
         var playbackChanged = _playing != playing;
         if (!playbackChanged && _volumeScale == volumeScale) return;
         _playing = playing;
         _volumeScale = volumeScale;
-        _backend.SetVolume(playing ? _volume * volumeScale : 0);
+        var active = playing && _volume > 0;
+        _backend.SetVolume(active ? _volume * volumeScale : 0);
         if (!playbackChanged) return;
-        if (playing) _backend.Resume();
+        if (active) _backend.Resume();
         else
         {
             _current?.Stream.Pause();
@@ -115,7 +144,7 @@ public sealed class MusicPlayer : IDisposable
             else if (next.Failed) Skip(_next!.Index);
             else break;
         }
-        if (!_playing || _current == null) return;
+        if (!_playing || _volume <= 0 || _current == null) return;
         if (_fade is { } fade)
         {
             var progress = (float)Math.Clamp((next.PositionSeconds - fade.Start) / fade.Duration, 0, 1);

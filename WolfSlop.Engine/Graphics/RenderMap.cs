@@ -18,6 +18,18 @@ public enum RenderCellFlags : uint
 public readonly record struct RenderCell(
     uint MaterialIndex, uint FloorTextureLayer, uint CeilingTextureLayer, RenderCellFlags Flags);
 
+/// <summary>Optional solid architectural mass above the unit-height ground layer (z &gt;= 1).</summary>
+/// <remarks>
+/// Active when <see cref="TopZ"/> exceeds <see cref="BottomZ"/> and 1.0.
+/// A positive <see cref="VerticalTileScale"/> repeats the wall texture vertically every N blocks;
+/// a nonpositive value stretches the texture once across [BottomZ, TopZ].
+/// </remarks>
+public readonly record struct UpperCell(
+    float BottomZ, float TopZ, uint MaterialIndex, float VerticalTileScale)
+{
+    public bool IsActive => TopZ > BottomZ && TopZ > 1f;
+}
+
 public readonly record struct WallMaterial(uint North, uint East, uint South, uint West);
 
 public sealed class TextureCatalog
@@ -50,6 +62,10 @@ public sealed record RenderMap(
 {
     public SkyDefinition? Sky { get; init; }
     public Vector3? FogColor { get; init; }
+    public SceneLighting? Lighting { get; init; }
+    public IReadOnlyList<Light> Lights { get; init; } = [];
+    // Optional per-cell upper architecture (Length == Width * Height when present).
+    public IReadOnlyList<UpperCell> UpperCells { get; init; } = [];
     // Road center X and cross-road half-width at each integer Y, including the far edge.
     public IReadOnlyList<Vector2> RoadMarkings { get; init; } = [];
     public float RoadLaneWidth { get; init; } = 4;
@@ -58,4 +74,12 @@ public sealed record RenderMap(
     public IReadOnlyList<Vector2> OpposingRoadMarkings { get; init; } = [];
     public IReadOnlyList<Vector2> OpposingRampMarkings { get; init; } = [];
     public IReadOnlyDictionary<string, System.Text.Json.JsonElement> Metadata { get; init; } = new Dictionary<string, System.Text.Json.JsonElement>();
+
+    public bool IsCellCovered(int x, int y)
+    {
+        if (x < 0 || y < 0 || x >= Width || y >= Height) return false;
+        var index = y * Width + x;
+        if (!Cells[index].Flags.HasFlag(RenderCellFlags.SkyCeiling)) return true;
+        return UpperCells.Count == Cells.Count && UpperCells[index].IsActive;
+    }
 }

@@ -26,12 +26,22 @@ public sealed record PassageDefinition : MapObjectDefinition
     public string? FloorTexture { get; init; }
     public string? CeilingTexture { get; init; }
     public string CeilingMode { get; init; } = "texture";
+    public UpperStructureDefinition? Upper { get; init; }
 }
 
 public sealed record WallDefinition : MapObjectDefinition
 {
     public WallTextures? Textures { get; init; }
     public required int PassageId { get; init; }
+    public UpperStructureDefinition? Upper { get; init; }
+}
+
+public sealed record UpperStructureDefinition
+{
+    public float BottomZ { get; init; } = 1f;
+    public required float TopZ { get; init; }
+    public float VerticalTileScale { get; init; } = 1f;
+    public WallTextures? Textures { get; init; }
 }
 
 public sealed record DoorDefinition : MapObjectDefinition
@@ -87,6 +97,7 @@ public sealed record SpriteDefinition : MapObjectDefinition
     public bool FacingCamera { get; init; } = true;
     // Optional fixed quad normal, matching door axes; overrides FacingCamera.
     public string? PlaneAxis { get; init; }
+    public float Emissive { get; init; }
     public required uint TextureLayer { get; init; }
     public required int PassageId { get; init; }
 }

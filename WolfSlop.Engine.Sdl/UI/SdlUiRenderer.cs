@@ -9,6 +9,7 @@ namespace WolfSlop.Engine.Sdl.UI;
 public sealed class SdlUiRenderer(IAssetSource assets) : IUiRenderer, IUiTextMeasurer
 {
     private readonly Dictionary<string, SKBitmap> _images = [];
+    private readonly Dictionary<string, SKBitmap> _dynamicImages = [];
     private sealed record ScaledImage(string Source, SKRect Crop, SKBitmap Bitmap);
     private readonly Dictionary<string, ScaledImage> _scaledImages = [];
     private readonly HashSet<string> _usedScaledImages = [];
@@ -17,6 +18,21 @@ public sealed class SdlUiRenderer(IAssetSource assets) : IUiRenderer, IUiTextMea
     private readonly Dictionary<string, SKTypeface> _typefaces = [];
     private SKBitmap? _bitmap;
     public SKBitmap Bitmap => _bitmap ?? throw new InvalidOperationException("Render UI first.");
+
+    /// <summary>Registers or clears a runtime-generated bitmap for a UI image source key. Ownership transfers to the renderer.</summary>
+    public void SetDynamicImage(string key, SKBitmap? bitmap)
+    {
+        if (_dynamicImages.TryGetValue(key, out var previous) && !ReferenceEquals(previous, bitmap))
+            previous.Dispose();
+        if (bitmap == null) _dynamicImages.Remove(key);
+        else _dynamicImages[key] = bitmap;
+        foreach (var pair in _scaledImages.Where(entry => entry.Value.Source == key).ToArray())
+        {
+            pair.Value.Bitmap.Dispose();
+            _scaledImages.Remove(pair.Key);
+        }
+    }
+
     private SKFont Font(UiFont font)
     {
         if (_fonts.TryGetValue(font, out var value)) return value;
@@ -61,19 +77,23 @@ public sealed class SdlUiRenderer(IAssetSource assets) : IUiRenderer, IUiTextMea
             canvas.SetMatrix(Matrix(node.Transform));
             paint.Style = SKPaintStyle.Fill; paint.Color = Color(node.Background, node.Opacity);
             canvas.DrawRoundRect(new SKRect(0, 0, node.Width, node.Height), node.CornerRadius, node.CornerRadius, paint);
+            if (node.Value is { } progress)
+            {
+                canvas.Save();
+                if (node.CornerRadius > 0)
+                    canvas.ClipRoundRect(new SKRoundRect(new SKRect(0, 0, node.Width, node.Height), node.CornerRadius), SKClipOperation.Intersect, true);
+                paint.Style = SKPaintStyle.Fill; paint.Color = Color(node.Accent, node.Opacity);
+                canvas.DrawRect(0, 0, node.Width * progress, node.Height, paint);
+                canvas.Restore();
+            }
             if (node.BorderWidth > 0)
             {
                 paint.Style = SKPaintStyle.Stroke; paint.StrokeWidth = node.BorderWidth; paint.Color = Color(node.BorderColor, node.Opacity);
                 canvas.DrawRoundRect(new SKRect(node.BorderWidth / 2, node.BorderWidth / 2, node.Width - node.BorderWidth / 2, node.Height - node.BorderWidth / 2), node.CornerRadius, node.CornerRadius, paint);
             }
-            if (node.Value is { } progress)
-            {
-                paint.Style = SKPaintStyle.Fill; paint.Color = Color(node.Accent, node.Opacity);
-                canvas.DrawRect(0, 0, node.Width * progress, node.Height, paint);
-            }
             if (node.Source is { } source)
             {
-                if (!_images.TryGetValue(source, out var image))
+                if (!_dynamicImages.TryGetValue(source, out var image) && !_images.TryGetValue(source, out image))
                 { image = AssetImage.Decode(assets, source); _images[source] = image; }
                 var crop = node.SourceRect;
                 var src = new SKRect(crop.X * image.Width, crop.Y * image.Height, (crop.X + crop.Width) * image.Width, (crop.Y + crop.Height) * image.Height);
@@ -160,7 +180,9 @@ public sealed class SdlUiRenderer(IAssetSource assets) : IUiRenderer, IUiTextMea
     }
     public void Dispose()
     {
-        _bitmap?.Dispose(); foreach (var image in _images.Values) image.Dispose();
+        _bitmap?.Dispose();
+        foreach (var image in _images.Values) image.Dispose();
+        foreach (var image in _dynamicImages.Values) image.Dispose();
         foreach (var image in _scaledImages.Values) image.Bitmap.Dispose();
         foreach (var font in _fonts.Values) font.Dispose();
         foreach (var typeface in _typefaces.Values) typeface.Dispose();

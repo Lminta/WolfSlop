@@ -190,6 +190,25 @@ internal static class AudioChecks
             music.Update();
             Check(backend.Streams.Count == 0, "Empty playlists must not open streams.");
         }
+
+        backend = new();
+        using (var music = new MusicPlayer(backend, Definition(), new MusicSettings { Volume = 0 }))
+        {
+            music.SetPlaying(true);
+            music.Update();
+            Check(backend.Streams.Count == 0 && backend.Volume == 0, "Muted music must not open streams before volume rises.");
+            music.SetVolume(.4f);
+            music.Update();
+            Check(backend.Streams.Count == 2 && !backend.Streams[0].Paused, "Raising music volume from zero did not start playback.");
+            Near(backend.Volume, .4, "Live music volume update was not applied.");
+            music.SetVolume(0);
+            music.Update();
+            Check(backend.Streams[0].Paused && backend.Volume == 0, "Muting live music did not pause and silence playback.");
+            music.SetVolume(.75f);
+            music.Update();
+            Check(!backend.Streams[0].Paused, "Unmuting live music did not resume playback.");
+            Near(backend.Volume, .75, "Unmuting live music did not apply the new volume.");
+        }
         Console.WriteLine($"PASS: {count} portable audio assertions (queue, fades, pause, pending starts, failures, and cleanup).");
         return count;
     }

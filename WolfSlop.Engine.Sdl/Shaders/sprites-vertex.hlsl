@@ -9,8 +9,16 @@ float choose(float a,float b,bool c) { return c?b:a; }
 uint choose(uint a,uint b,bool c) { return c?b:a; }
 float2 choose(float2 a,float2 b,bool c) { return c?b:a; }
 float3 choose(float3 a,float3 b,bool c) { return c?b:a; }
-struct VertexOutput { float4 position:SV_Position; float2 uv:TEXCOORD0; float depth:TEXCOORD1;
- nointerpolation uint textureLayer:TEXCOORD2; nointerpolation uint ownerCell:TEXCOORD3; nointerpolation uint kind:TEXCOORD4; };
+struct VertexOutput {
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD0;
+    float depth : TEXCOORD1;
+    nointerpolation uint textureLayer : TEXCOORD2;
+    nointerpolation uint ownerCell : TEXCOORD3;
+    nointerpolation uint kind : TEXCOORD4;
+    float3 worldPos : TEXCOORD5;
+    float3 worldNormal : TEXCOORD6;
+};
 cbuffer CameraBuffer:register(b0,space1) { Camera camera; };
 StructuredBuffer<Sprite> sprites:register(t0,space0);
 VertexOutput vertexMain(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
@@ -38,6 +46,7 @@ VertexOutput vertexMain(uint vertex : SV_VertexID, uint instance : SV_InstanceID
     output.textureLayer = sprite.textureLayer;
     output.ownerCell = sprite.ownerCell;
     output.kind = sprite.kind;
+    float worldZ = 0.5 + sprite.elevation + (0.5 - corners[vertex].y) * sprite.scale.y;
     bool directionalPlane = (sprite.kind & 16u) != 0u;
     if ((sprite.kind & 3u) != 0u || directionalPlane) {
         // Doors and fixed decorations use world-aligned quads.
@@ -51,6 +60,14 @@ VertexOutput vertexMain(uint vertex : SV_VertexID, uint instance : SV_InstanceID
         float across = inverseDet * (camera.direction.y * pointRelative.x - camera.direction.x * pointRelative.y);
         float pointDepth = inverseDet * (-camera.plane.y * pointRelative.x + camera.plane.x * pointRelative.y);
         output.depth = pointDepth;
+        output.worldPos = float3(worldPoint.x, worldPoint.y, worldZ);
+        float2 planeNormal = float2(axis.y, -axis.x);
+        if (dot(planeNormal, -relative) < 0.0) {
+            planeNormal = -planeNormal;
+        }
+        output.worldNormal = (sprite.kind & 4u) != 0u
+            ? float3(planeNormal, 0.0)
+            : normalize(float3(planeNormal * 0.85, 0.52));
         // A sliding door reveals a cropped panel; a fixed decoration uses its full image.
         output.uv = float2(corners[vertex].x * choose(sprite.scale.x, 1.0, (sprite.kind & 8u) != 0u), corners[vertex].y);
         // Keep every corner in homogeneous clip space, including corners behind
@@ -70,9 +87,18 @@ VertexOutput vertexMain(uint vertex : SV_VertexID, uint instance : SV_InstanceID
     }
     // Collapse sprites behind or on the camera plane to an offscreen point.
     output.position = float4(2.0, 2.0, 0.0, 1.0);
+    output.worldPos = float3(sprite.position.x, sprite.position.y, worldZ);
+    float relLen = length(relative);
+    float2 toCam = relLen > 1e-5 ? (-relative / relLen) : -normalize(camera.direction);
+    output.worldNormal = normalize(float3(toCam * 0.72, 0.69));
     if (depth <= 0.0001) {
         return output;
     }
+
+    float planeLen = max(length(camera.plane), 1e-5);
+    float2 rightAxis = camera.plane / planeLen;
+    float2 billboardPoint = sprite.position + rightAxis * ((corners[vertex].x - 0.5) * sprite.scale.x);
+    output.worldPos = float3(billboardPoint.x, billboardPoint.y, worldZ);
 
     // Per-member billboard scale; positive elevation moves the center upward in world units.
     float focalLength = camera.screenSize.x / (2.0 * length(camera.plane));
@@ -86,4 +112,3 @@ VertexOutput vertexMain(uint vertex : SV_VertexID, uint instance : SV_InstanceID
     output.position = float4(ndc, 0.0, 1.0);
     return output;
 }
-

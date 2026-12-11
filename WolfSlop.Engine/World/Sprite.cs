@@ -30,6 +30,8 @@ public readonly record struct Sprite(Vector2 Position, uint TextureLayer, uint O
     public SpriteAnimation? Animation { get; init; }
     public float RotationDegrees { get; init; }
     public bool FacingCamera { get; init; } = true;
+    /// <summary>Self-illumination amount in [0, 1] so glowing props stay bright in shadow.</summary>
+    public float Emissive { get; init; }
 
     // Animated atlases use absolute scene seconds; ordinary atlases use the view direction.
     // World X is east, world Y is south; positive angles turn clockwise.
@@ -54,20 +56,22 @@ public readonly record struct Sprite(Vector2 Position, uint TextureLayer, uint O
     public uint ViewLayer(Vector2 observer, double elapsedSeconds = 0) => TextureLayer + (uint)ViewFrame(observer, elapsedSeconds);
 
     // A non-billboard atlas holds its quad normal at the selected view's center.
-    // The geometry word keeps flags in its low 16 bits and a world-space normal
-    // angle (one turn = 65536) in its high 16 bits, preserving the GPU record size.
+    // The geometry word keeps flags in its low 16 bits (with 4-bit emissive in bits 8..11)
+    // and a world-space normal angle (one turn = 65536) in its high 16 bits, preserving the GPU record size.
     public uint ViewKind(Vector2 observer)
         => ViewKind(ViewFrame(observer));
 
     /// <summary>Geometry flags and packed normal for an already selected atlas frame.</summary>
     public uint ViewKind(int frame)
     {
+        var emissiveBits = ((uint)Math.Clamp((int)MathF.Round(Emissive * 15f), 0, 15)) << 8;
+        var extraFlags = (SwapRedBlue ? 32u : 0u) | (SwapRedGreen ? 64u : 0u) | emissiveBits;
         if (FacingCamera || Atlas is not { Directions: > 1 } atlas || Kind != SpriteKind.Billboard)
-            return (uint)Kind | (SwapRedBlue ? 32u : 0u) | (SwapRedGreen ? 64u : 0u);
+            return (uint)Kind | extraFlags;
         var degrees = (RotationDegrees % 360 + frame * (360f / atlas.Directions)) % 360;
         if (degrees < 0) degrees += 360;
         var angle = (uint)MathF.Round(degrees / 360 * 65536) & 0xffffu;
-        return (uint)(SpriteKind.FixedPlane | SpriteKind.DirectionalPlane) | (angle << 16) | (SwapRedBlue ? 32u : 0u) | (SwapRedGreen ? 64u : 0u);
+        return (uint)(SpriteKind.FixedPlane | SpriteKind.DirectionalPlane) | (angle << 16) | extraFlags;
     }
 
     public Vector2 ViewScale(Vector2 observer, double elapsedSeconds = 0)
