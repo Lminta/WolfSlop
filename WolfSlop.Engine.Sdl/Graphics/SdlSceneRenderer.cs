@@ -20,7 +20,7 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
     private readonly List<SKBitmap> _overlays = [];
     private SKBitmap? _composite;
     private nint _compute, _walls, _sprites, _uiPipeline;
-    private nint _cells, _materials, _roadMarkings, _spriteBuffer, _rays, _textures, _sky, _world, _uiTexture;
+    private nint _cells, _materials, _roadMarkings, _spriteBuffer, _rays, _textures, _sky, _world, _presentation, _uiTexture;
     private nint _clamp, _repeat, _skySampler;
     private uint _layers;
     private int _spriteCapacity;
@@ -41,7 +41,7 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
         _walls = gpu.Pipeline(fullscreen, Shader("walls", "main", SDL.GPUShaderStage.Fragment, 3, 4, 3), SDL.GPUTextureFormat.R8G8B8A8Unorm);
         _sprites = gpu.Pipeline(Shader("sprites-vertex", "vertexMain", SDL.GPUShaderStage.Vertex, 0, 1, 1),
             Shader("sprites-fragment", "fragmentMain", SDL.GPUShaderStage.Fragment, 1, 2, 3), SDL.GPUTextureFormat.R8G8B8A8Unorm, true);
-        _uiPipeline = gpu.Pipeline(fullscreen, Shader("ui", "main", SDL.GPUShaderStage.Fragment, 1, 0, 1), SDL.GetGPUSwapchainTextureFormat(gpu.Handle, gpu.Window), true);
+        _uiPipeline = gpu.Pipeline(fullscreen, Shader("ui", "main", SDL.GPUShaderStage.Fragment, 1, 0, 1), SDL.GPUTextureFormat.R8G8B8A8Unorm, true);
         _pipelines.AddRange([_walls, _sprites, _uiPipeline]);
         UpdateFiltering();
         Resize();
@@ -74,9 +74,10 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
     private void Resize()
     {
         if (_width == _settings.Width && _height == _settings.Height) return;
-        ReleaseTexture(ref _world); ReleaseBuffer(ref _rays);
+        ReleaseTexture(ref _world); ReleaseTexture(ref _presentation); ReleaseBuffer(ref _rays);
         _width = _settings.Width; _height = _settings.Height;
         _world = _gpu.Texture((uint)_width, (uint)_height, target: true);
+        _presentation = _gpu.Texture((uint)_width, (uint)_height, target: true);
         _rays = _gpu.Buffer((uint)_width * 16, SDL.GPUBufferUsageFlags.ComputeStorageWrite | SDL.GPUBufferUsageFlags.GraphicsStorageRead);
         _fresh = true;
     }
@@ -186,6 +187,19 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
     private readonly record struct GpuSprite(Vector2 Position, uint Layer, uint Owner, Vector2 Scale, float Elevation, uint Kind);
     public void Render(RenderFrame frame) => _frame = frame;
 
+    public SDL.Rect GetPresentationBounds(int width, int height)
+    {
+        if (width <= 0 || height <= 0) return default;
+
+        var scale = Math.Min((double)width / _width, (double)height / _height);
+        var fittedWidth = Math.Max(1, (int)Math.Round(_width * scale));
+        var fittedHeight = Math.Max(1, (int)Math.Round(_height * scale));
+        return new SDL.Rect {
+            X = (width - fittedWidth) / 2, Y = (height - fittedHeight) / 2,
+            W = fittedWidth, H = fittedHeight
+        };
+    }
+
     /// <summary>Submit the queued world and premultiplied UI together on the window thread.</summary>
     public bool Present(SKBitmap ui)
     {
@@ -259,15 +273,22 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
             SDL.BindGPUFragmentStorageBuffers(pass, 0, new[] { _rays, _cells }, 2);
             SDL.DrawGPUPrimitives(pass, 6, (uint)visible.Length, 0, 0);
             SDL.EndGPURenderPass(pass);
+            // Preserve the world texture for the next frame's interlaced columns.
             SDL.BlitGPUTexture(command, new SDL.GPUBlitInfo {
                 Source = new() { Texture = _world, W = (uint)_width, H = (uint)_height },
-                Destination = new() { Texture = swapchain, W = width, H = height }, Filter = SDL.GPUFilter.Linear, LoadOp = SDL.GPULoadOp.DontCare });
-            var dimensions = new float[] { width, height, 0, 0 };
+                Destination = new() { Texture = _presentation, W = (uint)_width, H = (uint)_height },
+                Filter = SDL.GPUFilter.Nearest, LoadOp = SDL.GPULoadOp.DontCare });
+            var dimensions = new float[] { _width, _height, 0, 0 };
             SDL.PushGPUFragmentUniformData(command, 0, MemoryMarshal.AsBytes(dimensions.AsSpan()), 16);
-            pass = SDL.BeginGPURenderPass(command, [new SDL.GPUColorTargetInfo { Texture = swapchain, LoadOp = SDL.GPULoadOp.Load, StoreOp = SDL.GPUStoreOp.Store }], 1, 0);
+            pass = SDL.BeginGPURenderPass(command, [new SDL.GPUColorTargetInfo { Texture = _presentation, LoadOp = SDL.GPULoadOp.Load, StoreOp = SDL.GPUStoreOp.Store }], 1, 0);
             SDL.BindGPUGraphicsPipeline(pass, _uiPipeline);
             SDL.BindGPUFragmentSamplers(pass, 0, new[] { Binding(_uiTexture, _clamp) }, 1);
             SDL.DrawGPUPrimitives(pass, 3, 1, 0, 0); SDL.EndGPURenderPass(pass);
+            var bounds = GetPresentationBounds((int)width, (int)height);
+            SDL.BlitGPUTexture(command, new SDL.GPUBlitInfo {
+                Source = new() { Texture = _presentation, W = (uint)_width, H = (uint)_height },
+                Destination = new() { Texture = swapchain, X = (uint)bounds.X, Y = (uint)bounds.Y, W = (uint)bounds.W, H = (uint)bounds.H },
+                Filter = SDL.GPUFilter.Linear, LoadOp = SDL.GPULoadOp.Clear, ClearColor = new() { A = 1 } });
             GpuDevice.Check(SDL.SubmitGPUCommandBuffer(command)); command = 0;
             _fresh = false; _phase = (_phase + 1) % _settings.ColumnInterlaceFactor;
             return true;
@@ -335,7 +356,7 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
     }
     public void Dispose()
     {
-        ReleaseScene(); ReleaseBuffer(ref _rays); ReleaseTexture(ref _world); ReleaseTexture(ref _uiTexture);
+        ReleaseScene(); ReleaseBuffer(ref _rays); ReleaseTexture(ref _world); ReleaseTexture(ref _presentation); ReleaseTexture(ref _uiTexture);
         foreach (var item in _pipelines) SDL.ReleaseGPUGraphicsPipeline(_gpu.Handle, item);
         foreach (var item in _shaders) SDL.ReleaseGPUShader(_gpu.Handle, item);
         foreach (var item in _samplers) SDL.ReleaseGPUSampler(_gpu.Handle, item);
