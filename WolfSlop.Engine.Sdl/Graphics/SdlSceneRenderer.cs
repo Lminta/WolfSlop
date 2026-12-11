@@ -133,7 +133,7 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
             }
             _cells = _gpu.Buffer((uint)map.Cells.Count * 16, SDL.GPUBufferUsageFlags.ComputeStorageRead | SDL.GPUBufferUsageFlags.GraphicsStorageRead);
             _materials = _gpu.Buffer((uint)map.Materials.Count * 16, SDL.GPUBufferUsageFlags.GraphicsStorageRead);
-            _roadMarkings = _gpu.Buffer(checked(((uint)map.Height + 1) * 8), SDL.GPUBufferUsageFlags.GraphicsStorageRead);
+            _roadMarkings = _gpu.Buffer(checked(((uint)map.Height + 1) * 32), SDL.GPUBufferUsageFlags.GraphicsStorageRead);
             _gpu.Upload(command, _materials, MemoryMarshal.AsBytes(map.Materials.ToArray().AsSpan()));
             UploadMap(command, map);
             GpuDevice.Check(SDL.SubmitGPUCommandBuffer(command)); command = 0;
@@ -162,7 +162,21 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
         {
             if (map.RoadMarkings.Count != map.Height + 1)
                 throw new InvalidDataException("Road markings need a sample at every row edge.");
-            _gpu.Upload(command, _roadMarkings, MemoryMarshal.AsBytes(map.RoadMarkings.ToArray().AsSpan()));
+            var rows = map.RoadMarkings.Count;
+            var markings = new Vector2[4 * rows];
+            CopyBand(map.RoadMarkings, 0);
+            CopyBand(map.RampMarkings, 1);
+            CopyBand(map.OpposingRoadMarkings, 2);
+            CopyBand(map.OpposingRampMarkings, 3);
+
+            void CopyBand(IReadOnlyList<Vector2> band, int index)
+            {
+                if (band.Count == 0) return;
+                if (band.Count != rows)
+                    throw new InvalidDataException("Each road marking band needs a sample at every row edge.");
+                for (var row = 0; row < rows; row++) markings[index * rows + row] = band[row];
+            }
+            _gpu.Upload(command, _roadMarkings, MemoryMarshal.AsBytes(markings.AsSpan()));
         }
         _gpu.Upload(command, _cells, MemoryMarshal.AsBytes(map.Cells.ToArray().AsSpan()));
         _uploadedMap = map;
@@ -213,7 +227,9 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
             var camera = new float[] { frame.Position.X, frame.Position.Y, frame.Direction.X, frame.Direction.Y,
                 frame.Plane.X, frame.Plane.Y, _width, _height, frame.Pitch, frame.Elevation,
                 _settings.RenderDistance, _settings.FogStartDistance, step, _phase % step, 0, 0 };
-            var mapInfo = new uint[] { (uint)frame.Map.Width, (uint)frame.Map.Height, (uint)visible.Length, (uint)frame.Map.RoadMarkings.Count };
+            var laneWidth = frame.Map.RoadMarkings.Count > 0 ? frame.Map.RoadLaneWidth : 0;
+            var mapInfo = new uint[] { (uint)frame.Map.Width, (uint)frame.Map.Height, (uint)visible.Length,
+                BitConverter.SingleToUInt32Bits(laneWidth) };
             var cameraBytes = MemoryMarshal.AsBytes(camera.AsSpan()); var mapBytes = MemoryMarshal.AsBytes(mapInfo.AsSpan());
             SDL.PushGPUComputeUniformData(command, 0, cameraBytes, (uint)cameraBytes.Length);
             SDL.PushGPUComputeUniformData(command, 1, mapBytes, (uint)mapBytes.Length);

@@ -1,6 +1,6 @@
 // Native SDL GPU shaders. Uniforms and resources follow SDL's register-space conventions.
 struct Camera { float2 position; float2 direction; float2 plane; float2 screenSize; float4 look; float4 columns; };
-struct MapInfo { uint width; uint height; uint spriteCount; uint roadMarkingCount; };
+struct MapInfo { uint width; uint height; uint spriteCount; float roadLaneWidth; };
 struct RenderCell { uint materialIndex; uint floorLayer; uint ceilingLayer; uint flags; };
 struct RayHit { float distance; float wallU; uint hitCell; uint side; };
 struct WallMaterial { uint north; uint east; uint south; uint west; };
@@ -69,22 +69,99 @@ float roadStroke(float distance, float slope, float halfWidth, float2 gradientX,
     return (1.0 - smoothstep(width - aa, width + aa, abs(distance))) * min(1.0, width / aa);
 }
 
+float3 roadBand(uint row, uint offset) {
+    float2 sample = roadMarkings[offset + row];
+    if (sample.y == 0.0) return float3(0.0, 0.0, 0.0);
+    float2 previous = roadMarkings[offset + max(row, 1u) - 1u];
+    float2 next = roadMarkings[offset + min(row + 1u, mapInfo.height)];
+    // The span along X grows on a curve, but its width across the road remains fixed.
+    float slope = previous.y > 0.0 && next.y > 0.0 ?
+        ((next.x - next.y) - (previous.x - previous.y)) * 0.5 : 0.0;
+    float scale = sqrt(1.0 + slope * slope);
+    return float3(sample.x, sample.y * scale, mapInfo.roadLaneWidth * scale);
+}
+
+float edgePaint(float x, float edge, float slope, float halfWidth, float3 other,
+    float2 gradientX, float2 gradientY) {
+    // Fade the shoulder paint at the opening between the ramp and the highway.
+    float exposed = other.y > 0.0 ? smoothstep(-0.35, 0.35, abs(edge - other.x) - other.y) : 1.0;
+    return exposed * roadStroke(x - edge, slope, halfWidth, gradientX, gradientY);
+}
+
+float3 sampleBand(uint row, uint index, float fraction, out float3 slope) {
+    uint offset = (mapInfo.height + 1u) * index;
+    float3 start = roadBand(row, offset);
+    float3 end = roadBand(row + 1, offset);
+    slope = start.y > 0.0 && end.y > 0.0 ? end - start : float3(0.0, 0.0, 0.0);
+    return start + slope * fraction;
+}
+
+float3 carriagewayPaint(float2 position, float3 road, float3 slope, float3 ramp, float3 rampSlope,
+    float2 medianVisibility, float dash, float dashAa, float2 gradientX, float2 gradientY) {
+    if (road.y <= 0.0) return float3(0.0, 0.0, 0.0);
+    // Match GeneratedHighway: fixed-width lanes and a paved shoulder for any unfinished lane.
+    float laneCount = floor((2.0 * road.y + 0.0125 * road.z) / road.z);
+    float left = road.x - road.y;
+    float leftSlope = slope.x - slope.y;
+    float right = left + laneCount * road.z;
+    float rightSlope = leftSlope + laneCount * slope.z;
+    float x = position.x;
+    float edgeCoverage = max(
+        edgePaint(x, left, leftSlope, 0.020, ramp, gradientX, gradientY) * medianVisibility.x,
+        edgePaint(x, right, rightSlope, 0.020, ramp, gradientX, gradientY) * medianVisibility.y);
+    if (ramp.y > 0.0) {
+        edgeCoverage = max(edgeCoverage, edgePaint(x, ramp.x - ramp.y, rampSlope.x - rampSlope.y, 0.020, road, gradientX, gradientY));
+        edgeCoverage = max(edgeCoverage, edgePaint(x, ramp.x + ramp.y, rampSlope.x + rampSlope.y, 0.020, road, gradientX, gradientY));
+    }
+
+    float laneBoundary = round((x - left) / road.z);
+    float divider = left + laneBoundary * road.z;
+    float dividerCoverage = laneBoundary > 0.0 && laneBoundary < laneCount ?
+        roadStroke(x - divider, leftSlope + laneBoundary * slope.z, 0.020, gradientX, gradientY) : 0.0;
+    float shoulder = smoothstep(0.05, 0.3, x - right) *
+        smoothstep(0.05, 0.3, road.x + road.y - x);
+    float stripe = abs(frac((position.y + x - right) / 2.0 + 0.5) - 0.5) * 2.0;
+    float hatch = shoulder * (1.0 - smoothstep(0.06, 0.16 + dashAa, stripe));
+    return float3(dividerCoverage * dash, edgeCoverage, hatch);
+}
+
 float3 lanePaint(float3 surface, float2 position, uint row, float2 gradientX, float2 gradientY) {
-    float2 start = roadMarkings[row];
-    float2 slope = roadMarkings[row + 1] - start;
-    float2 road = start + slope * frac(position.y);
-    float offset = position.x - road.x;
-    float side = offset < 0.0 ? -1.0 : 1.0;
-    float edge = side * (road.y - 0.55);
-    float divider = side * road.y / 3.0;
-    float edgeCoverage = roadStroke(offset - edge, slope.x + side * slope.y, 0.032, gradientX, gradientY);
-    float dividerCoverage = roadStroke(offset - divider, slope.x + side * slope.y / 3.0, 0.047, gradientX, gradientY);
-    // Each window shifts by whole sections, preserving the four-tile dash period.
+    float fraction = frac(position.y);
+    float3 mainSlope, rampSlope, opposingSlope, opposingRampSlope;
+    float3 road = sampleBand(row, 0u, fraction, mainSlope);
+    float3 ramp = sampleBand(row, 1u, fraction, rampSlope);
+    float3 opposing = sampleBand(row, 2u, fraction, opposingSlope);
+    float3 opposingRamp = sampleBand(row, 3u, fraction, opposingRampSlope);
+    // Windows shift by whole sections, preserving the four-tile dash period.
     float dashDistance = abs(frac(position.y * 0.25 + 0.5) - 0.5) * 4.0;
     float dashAa = max(0.01, 0.5 * (abs(gradientX.y) + abs(gradientY.y)));
-    float dash = 1.0 - smoothstep(0.92 - dashAa, 0.92 + dashAa, dashDistance);
-    float3 withEdges = lerp(surface, float3(0.66, 0.46, 0.23), edgeCoverage * 0.84);
-    return lerp(withEdges, float3(0.82, 0.79, 0.69), dividerCoverage * dash * 0.90);
+    float dash = 1.0 - smoothstep(0.50 - dashAa, 0.50 + dashAa, dashDistance);
+
+    float hasOpposing = opposing.y > 0.0 ? 1.0 : 0.0;
+    float yellowCoverage = 0.0;
+    if (hasOpposing > 0.0) {
+        float mainEdge = road.x - road.y;
+        float opposingEdge = opposing.x + opposing.y;
+        float mainEdgeSlope = mainSlope.x - mainSlope.y;
+        float opposingEdgeSlope = opposingSlope.x + opposingSlope.y;
+        // Painted crossovers use one conspicuous broken yellow line. A physical median
+        // is outlined by a solid yellow line on each carriageway's inside edge.
+        float crossing = 1.0 - smoothstep(1.2, 1.5, mainEdge - opposingEdge);
+        float center = roadStroke(position.x - (mainEdge + opposingEdge) * 0.5,
+            (mainEdgeSlope + opposingEdgeSlope) * 0.5, 0.050, gradientX, gradientY);
+        float medianEdges = max(
+            edgePaint(position.x, mainEdge + 0.06, mainEdgeSlope, 0.040, ramp, gradientX, gradientY),
+            edgePaint(position.x, opposingEdge - 0.06, opposingEdgeSlope, 0.040, opposingRamp, gradientX, gradientY));
+        yellowCoverage = lerp(medianEdges, center * dash, crossing);
+    }
+
+    float3 marks = max(carriagewayPaint(position, road, mainSlope, ramp, rampSlope,
+        float2(1.0 - hasOpposing, 1.0), dash, dashAa, gradientX, gradientY),
+        carriagewayPaint(position, opposing, opposingSlope, opposingRamp, opposingRampSlope,
+        float2(1.0, 0.0), dash, dashAa, gradientX, gradientY));
+    float3 painted = lerp(surface, float3(0.66, 0.46, 0.23), marks.z * 0.55);
+    painted = lerp(painted, float3(0.82, 0.79, 0.69), max(marks.x * 0.90, marks.y * 0.84));
+    return lerp(painted, float3(1.0, 0.84, 0.16), yellowCoverage);
 }
 
 float4 floorCeilingColor(float2 position) {
@@ -121,7 +198,7 @@ float4 floorCeilingColor(float2 position) {
     float2 gradientX = camera.plane * (2.0 * distance / camera.screenSize.x);
     float2 gradientY = -rayDir * (distance / horizonOffset);
     float4 surface = sampleTexture(layer, frac(worldPosition), gradientX, gradientY, true);
-    if (horizonOffset > 0.0 && tile.y + 1 < mapInfo.roadMarkingCount && (cell.flags & 2u) == 0u) {
+    if (horizonOffset > 0.0 && mapInfo.roadLaneWidth > 0.0 && (cell.flags & 2u) == 0u) {
         surface.rgb = lanePaint(surface.rgb, worldPosition, tile.y, gradientX, gradientY);
     }
     if (horizonOffset < 0.0 && surface.a < 1.0) {

@@ -50,7 +50,12 @@ public sealed record RenderMap(
 {
     public SkyDefinition? Sky { get; init; }
     public Vector3? FogColor { get; init; }
-    // Road center X and half-width at each integer Y, including the far edge.
+    // Road center X and cross-road half-width at each integer Y, including the far edge.
     public IReadOnlyList<Vector2> RoadMarkings { get; init; } = [];
+    public float RoadLaneWidth { get; init; } = 4;
+    // Optional second road at a junction, with zero half-width for rows without a ramp.
+    public IReadOnlyList<Vector2> RampMarkings { get; init; } = [];
+    public IReadOnlyList<Vector2> OpposingRoadMarkings { get; init; } = [];
+    public IReadOnlyList<Vector2> OpposingRampMarkings { get; init; } = [];
     public IReadOnlyDictionary<string, System.Text.Json.JsonElement> Metadata { get; init; } = new Dictionary<string, System.Text.Json.JsonElement>();
 }
