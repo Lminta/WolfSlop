@@ -144,15 +144,18 @@ float3 lanePaint(float3 surface, float2 position, uint row, float2 gradientX, fl
         float opposingEdge = opposing.x + opposing.y;
         float mainEdgeSlope = mainSlope.x - mainSlope.y;
         float opposingEdgeSlope = opposingSlope.x + opposingSlope.y;
-        // Painted crossovers use one conspicuous broken yellow line. A physical median
-        // is outlined by a solid yellow line on each carriageway's inside edge.
-        float crossing = 1.0 - smoothstep(1.2, 1.5, mainEdge - opposingEdge);
-        float center = roadStroke(position.x - (mainEdge + opposingEdge) * 0.5,
-            (mainEdgeSlope + opposingEdgeSlope) * 0.5, 0.050, gradientX, gradientY);
+        // Two solid yellow lines mark the center of the undivided highway.
+        float undivided = 1.0 - smoothstep(1.2, 1.5, mainEdge - opposingEdge);
+        float centerOffset = position.x - (mainEdge + opposingEdge) * 0.5;
+        float centerSlope = (mainEdgeSlope + opposingEdgeSlope) * 0.5;
+        float lineOffset = 0.075 * sqrt(1.0 + centerSlope * centerSlope);
+        float centerLines = max(
+            roadStroke(centerOffset - lineOffset, centerSlope, 0.038, gradientX, gradientY),
+            roadStroke(centerOffset + lineOffset, centerSlope, 0.038, gradientX, gradientY));
         float medianEdges = max(
             edgePaint(position.x, mainEdge + 0.06, mainEdgeSlope, 0.040, ramp, gradientX, gradientY),
             edgePaint(position.x, opposingEdge - 0.06, opposingEdgeSlope, 0.040, opposingRamp, gradientX, gradientY));
-        yellowCoverage = lerp(medianEdges, center * dash, crossing);
+        yellowCoverage = lerp(medianEdges, centerLines, undivided);
     }
 
     float3 marks = max(carriagewayPaint(position, road, mainSlope, ramp, rampSlope,
