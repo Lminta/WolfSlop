@@ -12,7 +12,8 @@ public enum SpriteKind : uint
     DoorNormalY = PlaneNormalY,
     Opaque = 4,
     FixedPlane = 8,
-    DirectionalPlane = 16
+    DirectionalPlane = 16,
+    GroundPlane = 128
 }
 
 // OwnerCell is the flattened cell index plus one, matching RayHit.hitCell.
@@ -27,6 +28,7 @@ public readonly record struct Sprite(Vector2 Position, uint TextureLayer, uint O
     public SpriteFootprint? Footprint { get; init; }
     public float Elevation { get; init; }
     public SpriteAtlas? Atlas { get; init; }
+    public Vector2? AtlasOrigin { get; init; }
     public SpriteAnimation? Animation { get; init; }
     public float RotationDegrees { get; init; }
     public bool FacingCamera { get; init; } = true;
@@ -46,7 +48,7 @@ public readonly record struct Sprite(Vector2 Position, uint TextureLayer, uint O
             return Math.Min(animatedAtlas.Frames.Length - 1, (int)(cyclePosition * animation.FramesPerSecond));
         }
         if (Atlas is not { Directions: > 1 } atlas) return 0;
-        var relative = observer - Position;
+        var relative = observer - (AtlasOrigin ?? Position);
         if (relative.LengthSquared() < 0.00000001f) return 0;
         var turns = (MathF.Atan2(relative.Y, relative.X) - RotationDegrees * MathF.PI / 180) / MathF.Tau;
         var frame = (int)MathF.Floor(turns * atlas.Directions + 0.5f);
@@ -66,12 +68,19 @@ public readonly record struct Sprite(Vector2 Position, uint TextureLayer, uint O
     {
         var emissiveBits = ((uint)Math.Clamp((int)MathF.Round(Emissive * 15f), 0, 15)) << 8;
         var extraFlags = (SwapRedBlue ? 32u : 0u) | (SwapRedGreen ? 64u : 0u) | emissiveBits;
+        if (Kind == SpriteKind.GroundPlane)
+            return (uint)Kind | extraFlags | PackAngle(RotationDegrees);
         if (FacingCamera || Atlas is not { Directions: > 1 } atlas || Kind != SpriteKind.Billboard)
             return (uint)Kind | extraFlags;
-        var degrees = (RotationDegrees % 360 + frame * (360f / atlas.Directions)) % 360;
+        return (uint)(SpriteKind.FixedPlane | SpriteKind.DirectionalPlane) | extraFlags |
+            PackAngle(RotationDegrees % 360 + frame * (360f / atlas.Directions));
+    }
+
+    private static uint PackAngle(float degrees)
+    {
+        degrees %= 360;
         if (degrees < 0) degrees += 360;
-        var angle = (uint)MathF.Round(degrees / 360 * 65536) & 0xffffu;
-        return (uint)(SpriteKind.FixedPlane | SpriteKind.DirectionalPlane) | (angle << 16) | extraFlags;
+        return ((uint)MathF.Round(degrees / 360 * 65536) & 0xffffu) << 16;
     }
 
     public Vector2 ViewScale(Vector2 observer, double elapsedSeconds = 0)

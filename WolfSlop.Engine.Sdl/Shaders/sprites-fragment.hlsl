@@ -576,7 +576,8 @@ float4 fragmentMain(VertexOutput input) : SV_Target0 {
     float emissive = float((input.kind >> 8u) & 15u) / 15.0;
     bool isOutdoor = isPointSkyOpen(input.worldPos);
     float3 albedo = color.rgb / max(color.a, 0.0001);
-    float3 lit = applySpriteLighting(albedo, input.worldPos, normalize(input.worldNormal), isOutdoor, isOpaque ? 0.45 : 0.55, emissive);
+    float specular = (input.kind & 128u) != 0u ? 0.0 : isOpaque ? 0.45 : 0.55;
+    float3 lit = applySpriteLighting(albedo, input.worldPos, normalize(input.worldNormal), isOutdoor, specular, emissive);
     if (isOpaque) {
         // Opaque doors seal the plane even when their chosen texture contains alpha.
         float3 shaded = lerp(lit, sceneShading.yzw, fog);

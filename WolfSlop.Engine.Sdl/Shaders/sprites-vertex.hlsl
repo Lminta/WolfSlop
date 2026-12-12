@@ -46,16 +46,21 @@ VertexOutput vertexMain(uint vertex : SV_VertexID, uint instance : SV_InstanceID
     output.textureLayer = sprite.textureLayer;
     output.ownerCell = sprite.ownerCell;
     output.kind = sprite.kind;
+    bool groundPlane = (sprite.kind & 128u) != 0u;
     float worldZ = 0.5 + sprite.elevation + (0.5 - corners[vertex].y) * sprite.scale.y;
     bool directionalPlane = (sprite.kind & 16u) != 0u;
-    if ((sprite.kind & 3u) != 0u || directionalPlane) {
+    if ((sprite.kind & 3u) != 0u || directionalPlane || groundPlane) {
         // Doors and fixed decorations use world-aligned quads.
         float2 axis = choose(float2(1.0, 0.0), float2(0.0, 1.0), (sprite.kind & 3u) == 1u);
-        if (directionalPlane) {
+        if (directionalPlane || groundPlane) {
             float angle = float(sprite.kind >> 16u) * (6.28318530718 / 65536.0);
             axis = float2(-sin(angle), cos(angle));
         }
         float2 worldPoint = sprite.position + axis * ((corners[vertex].x - 0.5) * sprite.scale.x);
+        if (groundPlane) {
+            worldPoint += float2(axis.y, -axis.x) * ((0.5 - corners[vertex].y) * sprite.scale.y);
+            worldZ = 0.5 + sprite.elevation;
+        }
         float2 pointRelative = worldPoint - camera.position;
         float across = inverseDet * (camera.direction.y * pointRelative.x - camera.direction.x * pointRelative.y);
         float pointDepth = inverseDet * (-camera.plane.y * pointRelative.x + camera.plane.x * pointRelative.y);
@@ -68,15 +73,16 @@ VertexOutput vertexMain(uint vertex : SV_VertexID, uint instance : SV_InstanceID
         output.worldNormal = (sprite.kind & 4u) != 0u
             ? float3(planeNormal, 0.0)
             : normalize(float3(planeNormal * 0.85, 0.52));
+        if (groundPlane) output.worldNormal = float3(0.0, 0.0, 1.0);
         // A sliding door reveals a cropped panel; a fixed decoration uses its full image.
-        output.uv = float2(corners[vertex].x * choose(sprite.scale.x, 1.0, (sprite.kind & 8u) != 0u), corners[vertex].y);
+        output.uv = float2(corners[vertex].x * choose(sprite.scale.x, 1.0, (sprite.kind & 8u) != 0u || groundPlane), corners[vertex].y);
         // Keep every corner in homogeneous clip space, including corners behind
         // the eye. The GPU clips the original triangles at z=0 (depth=near).
         // Moving individual corners offscreen instead creates spurious diagonals
         // whenever the camera passes beside or through a door's plane.
         float near = 0.0001;
         float focalLength = camera.screenSize.x / (2.0 * length(camera.plane));
-        float vertical = camera.look.y - sprite.elevation + (corners[vertex].y - 0.5) * sprite.scale.y;
+        float vertical = 0.5 + camera.look.y - worldZ;
         output.position = float4(
             across,
             -2.0 * focalLength / camera.screenSize.y * (tan(camera.look.x) * pointDepth + vertical),

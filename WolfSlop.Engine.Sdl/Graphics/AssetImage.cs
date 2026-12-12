@@ -10,7 +10,15 @@ internal static class AssetImage
     {
         using var stream = assets.Open(path);
         if (!path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
-            return SKBitmap.Decode(stream) ?? throw new InvalidDataException($"Cannot decode '{path}'.");
+        {
+            using var decoded = SKBitmap.Decode(stream) ?? throw new InvalidDataException($"Cannot decode '{path}'.");
+            if (decoded.ColorType == SKColorType.Rgba8888 && decoded.AlphaType == SKAlphaType.Premul)
+                return decoded.Copy();
+            var rgba = new SKBitmap(new SKImageInfo(decoded.Width, decoded.Height, SKColorType.Rgba8888, SKAlphaType.Premul));
+            using var copyCanvas = new SKCanvas(rgba);
+            copyCanvas.DrawBitmap(decoded, 0, 0);
+            return rgba;
+        }
         using var svg = new SKSvg();
         var picture = svg.Load(stream) ?? throw new InvalidDataException($"Cannot decode '{path}'.");
         var bounds = picture.CullRect;

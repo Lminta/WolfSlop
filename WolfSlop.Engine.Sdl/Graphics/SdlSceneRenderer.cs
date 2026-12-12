@@ -311,10 +311,13 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
         var visible = frame.Map.Sprites.Concat(frame.DynamicSprites).Where(sprite =>
         {
             var relative = sprite.Position - frame.Position;
-            var radius = sprite.MaximumViewWidth * .5f;
+            var radius = sprite.Kind == SpriteKind.GroundPlane
+                ? sprite.Scale.Length() * .5f
+                : sprite.MaximumViewWidth * .5f;
             return (_settings.RenderDistance <= 0 || relative.Length() - radius <= _settings.RenderDistance) &&
                 Vector2.Dot(relative, frame.Direction) + radius > 0;
-        }).OrderByDescending(sprite => Vector2.DistanceSquared(sprite.Position, frame.Position)).Select(sprite =>
+        }).OrderBy(sprite => sprite.Kind != SpriteKind.GroundPlane)
+            .ThenByDescending(sprite => Vector2.DistanceSquared(sprite.Position, frame.Position)).Select(sprite =>
         {
             var index = sprite.ViewFrame(frame.Position, _clock.Elapsed.TotalSeconds);
             return new GpuSprite(sprite.Position, sprite.TextureLayer + (uint)index, sprite.OwnerCell,
