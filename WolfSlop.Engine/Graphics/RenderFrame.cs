@@ -24,4 +24,7 @@ public readonly record struct ScreenOverlay(int Texture, Vector2 Position, Vecto
     public Vector4 UV { get; init; } = new(0, 0, 1, 1);
 }
 
-public sealed record SceneResources(TextureCatalog? Textures = null, IReadOnlyList<string>? OverlayTextures = null);
+public sealed record SceneResources(TextureCatalog? Textures = null, IReadOnlyList<string>? OverlayTextures = null)
+{
+    public IReadOnlyList<string>? SkyTextures { get; init; }
+}

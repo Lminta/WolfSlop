@@ -18,10 +18,11 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
     private readonly List<nint> _pipelines = [], _shaders = [], _samplers = [];
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly List<SKBitmap> _overlays = [];
+    private readonly Dictionary<string, nint> _skyTextures = new(StringComparer.Ordinal);
     private SKBitmap? _composite;
     private const int MaxGpuLights = 64;
     private nint _compute, _walls, _sprites, _uiPipeline;
-    private nint _cells, _upperCells, _materials, _roadMarkings, _spriteBuffer, _lightBuffer, _rays, _textures, _sky, _world, _presentation, _uiTexture;
+    private nint _cells, _upperCells, _materials, _roadMarkings, _spriteBuffer, _lightBuffer, _rays, _textures, _world, _presentation, _uiTexture;
     private nint _clamp, _repeat, _skySampler;
     private uint _layers;
     private int _spriteCapacity, _lightCapacity;
@@ -129,10 +130,11 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
                 }
             }
             finally { foreach (var image in images.Values) image.Dispose(); }
-            using (var bitmap = map.Sky is { } sky ? Decode(sky.Texture) : new SKBitmap(1, 1, SKColorType.Rgba8888, SKAlphaType.Premul))
+            LoadSky(command, map.Sky?.Texture);
+            foreach (var path in resources?.SkyTextures ?? [])
             {
-                _sky = _gpu.Texture((uint)bitmap.Width, (uint)bitmap.Height);
-                _gpu.UploadTexture(command, _sky, bitmap.GetPixels(), (uint)bitmap.Width, (uint)bitmap.Height);
+                cancellationToken.ThrowIfCancellationRequested();
+                LoadSky(command, path);
             }
             _cells = _gpu.Buffer((uint)map.Cells.Count * 16, SDL.GPUBufferUsageFlags.ComputeStorageRead | SDL.GPUBufferUsageFlags.GraphicsStorageRead);
             _upperCells = _gpu.Buffer((uint)Math.Max(1, map.Cells.Count) * 16, SDL.GPUBufferUsageFlags.GraphicsStorageRead);
@@ -150,6 +152,26 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
     }
 
     private SKBitmap Decode(string path) => AssetImage.Decode(_assets, path);
+
+    private nint LoadSky(nint command, string? path)
+    {
+        var key = path ?? string.Empty;
+        if (_skyTextures.TryGetValue(key, out var cached)) return cached;
+        using var bitmap = path == null ? new SKBitmap(1, 1, SKColorType.Rgba8888, SKAlphaType.Premul) : Decode(path);
+        var texture = _gpu.Texture((uint)bitmap.Width, (uint)bitmap.Height);
+        try
+        {
+            _gpu.UploadTexture(command, texture, bitmap.GetPixels(), (uint)bitmap.Width, (uint)bitmap.Height);
+            _skyTextures.Add(key, texture);
+            return texture;
+        }
+        catch
+        {
+            ReleaseTexture(ref texture);
+            throw;
+        }
+    }
+
     private void UploadMips(nint command, nint texture, SKBitmap bitmap, uint layer, uint levels)
     {
         _gpu.UploadTexture(command, texture, bitmap.GetPixels(), (uint)bitmap.Width, (uint)bitmap.Height, layer);
@@ -308,6 +330,7 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
         // Retained ray columns contain cell indices from the previous map.
         _fresh |= !ReferenceEquals(_uploadedMap, frame.Map);
         UploadMap(command, frame.Map);
+        var skyTexture = LoadSky(command, frame.Map.Sky?.Texture);
         var visible = frame.Map.Sprites.Concat(frame.DynamicSprites).Where(sprite =>
         {
             var relative = sprite.Position - frame.Position;
@@ -366,7 +389,7 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
         var pass = SDL.BeginGPURenderPass(command, [new SDL.GPUColorTargetInfo { Texture = _world,
             LoadOp = _fresh || forceFullColumns ? SDL.GPULoadOp.Clear : SDL.GPULoadOp.Load, StoreOp = SDL.GPUStoreOp.Store }], 1, 0);
         SDL.BindGPUGraphicsPipeline(pass, _walls);
-        SDL.BindGPUFragmentSamplers(pass, 0, new[] { Binding(_textures, _clamp), Binding(_textures, _repeat), Binding(_sky, _skySampler) }, 3);
+        SDL.BindGPUFragmentSamplers(pass, 0, new[] { Binding(_textures, _clamp), Binding(_textures, _repeat), Binding(skyTexture, _skySampler) }, 3);
         SDL.BindGPUFragmentStorageBuffers(pass, 0, new[] { _rays, _cells, _materials, _roadMarkings, _lightBuffer, _upperCells }, 6);
         SDL.DrawGPUPrimitives(pass, 3, 1, 0, 0);
         SDL.BindGPUGraphicsPipeline(pass, _sprites);
@@ -494,7 +517,9 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
     {
         SDL.WaitForGPUIdle(_gpu.Handle);
         ReleaseBuffer(ref _cells); ReleaseBuffer(ref _upperCells); ReleaseBuffer(ref _materials); ReleaseBuffer(ref _roadMarkings); ReleaseBuffer(ref _spriteBuffer); ReleaseBuffer(ref _lightBuffer);
-        ReleaseTexture(ref _textures); ReleaseTexture(ref _sky); _uploadedMap = null; _spriteCapacity = 0; _lightCapacity = 0; _maxUpperHeight = 1f; _fresh = true;
+        ReleaseTexture(ref _textures); _uploadedMap = null; _spriteCapacity = 0; _lightCapacity = 0; _maxUpperHeight = 1f; _fresh = true;
+        foreach (var texture in _skyTextures.Values) SDL.ReleaseGPUTexture(_gpu.Handle, texture);
+        _skyTextures.Clear();
         foreach (var overlay in _overlays) overlay.Dispose(); _overlays.Clear();
     }
     public void Dispose()
