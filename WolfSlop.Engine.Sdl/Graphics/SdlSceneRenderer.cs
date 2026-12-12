@@ -331,6 +331,7 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
         _fresh |= !ReferenceEquals(_uploadedMap, frame.Map);
         UploadMap(command, frame.Map);
         var skyTexture = LoadSky(command, frame.Map.Sky?.Texture);
+        // Floor decals sit below other sprites. Elevated horizontal surfaces still sort by distance.
         var visible = frame.Map.Sprites.Concat(frame.DynamicSprites).Where(sprite =>
         {
             var relative = sprite.Position - frame.Position;
@@ -339,7 +340,7 @@ public sealed unsafe class SdlSceneRenderer : ISceneRenderer, IDisposable
                 : sprite.MaximumViewWidth * .5f;
             return (_settings.RenderDistance <= 0 || relative.Length() - radius <= _settings.RenderDistance) &&
                 Vector2.Dot(relative, frame.Direction) + radius > 0;
-        }).OrderBy(sprite => sprite.Kind != SpriteKind.GroundPlane)
+        }).OrderBy(sprite => sprite.Kind != SpriteKind.GroundPlane || sprite.Elevation > -.49f)
             .ThenByDescending(sprite => Vector2.DistanceSquared(sprite.Position, frame.Position)).Select(sprite =>
         {
             var index = sprite.ViewFrame(frame.Position, _clock.Elapsed.TotalSeconds);
