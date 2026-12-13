@@ -34,10 +34,18 @@ public sealed class SdlAudioBackend : IAudioBackend
             _track = Mixer.CreateTrack(backend.MixerHandle);
             _failed = _track == 0 || !Mixer.SetTrackAudio(_track, _audio);
         }
-        public AudioStreamState State => new(
-            _track == 0 ? 0 : Mixer.TrackFramesToMS(_track, Mixer.GetTrackPlaybackPosition(_track)) / 1000.0,
-            _audio == 0 ? 0 : Mixer.AudioFramesToMS(_audio, Mixer.GetAudioDuration(_audio)) / 1000.0,
-            !_started || Mixer.TrackPaused(_track), _started && !Mixer.TrackPlaying(_track), false, _failed);
+        public AudioStreamState State
+        {
+            get
+            {
+                // SDL_mixer reports paused tracks as inactive.
+                var paused = !_started || Mixer.TrackPaused(_track);
+                return new(
+                    _track == 0 ? 0 : Mixer.TrackFramesToMS(_track, Mixer.GetTrackPlaybackPosition(_track)) / 1000.0,
+                    _audio == 0 ? 0 : Mixer.AudioFramesToMS(_audio, Mixer.GetAudioDuration(_audio)) / 1000.0,
+                    paused, !paused && !Mixer.TrackPlaying(_track), false, _failed);
+            }
+        }
         public void Play()
         {
             if (_failed) return;

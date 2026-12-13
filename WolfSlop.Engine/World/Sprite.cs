@@ -70,6 +70,8 @@ public readonly record struct Sprite(Vector2 Position, uint TextureLayer, uint O
         var extraFlags = (SwapRedBlue ? 32u : 0u) | (SwapRedGreen ? 64u : 0u) | emissiveBits;
         if (Kind == SpriteKind.GroundPlane)
             return (uint)Kind | extraFlags | PackAngle(RotationDegrees);
+        if ((Kind & SpriteKind.DirectionalPlane) != 0)
+            return (uint)(Kind | SpriteKind.FixedPlane) | extraFlags | PackAngle(RotationDegrees);
         if (FacingCamera || Atlas is not { Directions: > 1 } atlas || Kind != SpriteKind.Billboard)
             return (uint)Kind | extraFlags;
         return (uint)(SpriteKind.FixedPlane | SpriteKind.DirectionalPlane) | extraFlags |

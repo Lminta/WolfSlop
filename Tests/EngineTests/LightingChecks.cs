@@ -93,6 +93,10 @@ internal static class LightingChecks
         Check(((baseKind >> 8) & 15u) == 0u && ((litKind >> 8) & 15u) == 15u &&
               (litKind & 0xFFFF00FFu) == (baseKind & 0xFFFF00FFu),
             "Sprite emissive packing interfered with existing sprite kind flags or directional normal angle.");
+        var panel = new Sprite(Vector2.Zero, 0, 0) { Kind = SpriteKind.DirectionalPlane, RotationDegrees = -45f };
+        var panelKind = panel.ViewKind(Vector2.UnitX);
+        Check(panelKind == (57344u << 16 | (uint)(SpriteKind.FixedPlane | SpriteKind.DirectionalPlane)) &&
+              panelKind == panel.ViewKind(Vector2.UnitY), "A standalone rotated panel needs a fixed world normal from any view.");
 
         // MapCompiler JSON compilation of lighting, static lights (point/spot/area), and emissive sprites.
         var objects = new Dictionary<int, MapObjectDefinition>
