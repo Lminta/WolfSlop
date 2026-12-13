@@ -36,7 +36,7 @@ public sealed class TextureCatalog
 {
     public const uint MissingLayer = uint.MaxValue;
     public const int TextureSize = 64;
-    public const uint MaxLayers = 256;
+    public const uint MaxLayers = 384;
     public IReadOnlyDictionary<uint, string?> Layers { get; }
     public uint LayerCount { get; }
     public IReadOnlyDictionary<uint, AtlasFrame> Frames { get; }
